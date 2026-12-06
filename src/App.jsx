@@ -1423,9 +1423,9 @@ export default function App() {
 
                   <div>
                     <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6 }}>
-                      จำนวนเส้น ({radialTicks})
+                      จำนวนเส้น ({radialTicks}){radialTicks === 0 ? " · ซ่อนเส้น" : ""}
                     </label>
-                    <input type="range" min={30} max={240} value={radialTicks}
+                    <input type="range" min={0} max={240} value={radialTicks}
                       onChange={e => setRadialTicks(Number(e.target.value))}
                       style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
 

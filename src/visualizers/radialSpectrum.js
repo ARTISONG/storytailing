@@ -135,7 +135,8 @@ export function renderRadialSpectrum(ctx, w, h, t, bands) {
   const gapRad = (Math.min(340, Math.max(0, _config.gapDeg)) * Math.PI) / 180;
   const span   = TAU - gapRad;
   const start  = -Math.PI / 2 - span / 2;              // opening centred at the bottom
-  const N      = Math.max(24, Math.round(_config.ticks));
+  // 0 hides the rays entirely; ripple and dust still answer to the bass
+  const N      = Math.max(0, Math.round(_config.ticks || 0));
 
   const jit    = _config.jitter;
   const lenMul = _config.tickLength;
@@ -233,7 +234,7 @@ export function renderRadialSpectrum(ctx, w, h, t, bands) {
     { r: rBase * 1.19, lenK: 0.26, wid: 1.1 * scale, alpha: 0.45, lum: 84, every: 1, seed: 500 },
   ];
 
-  for (const ring of rings) {
+  for (const ring of N > 0 ? rings : []) {
     ctx.beginPath();
     for (let i = 0; i < N; i += ring.every) {
       const p  = N > 1 ? i / (N - 1) : 0;
