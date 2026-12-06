@@ -4,6 +4,7 @@ import { detectBPM, createMixer, currentTrack, effectiveCrossfade } from "./util
 import { renderSongTitle } from "./visualizers/songTitle.js";
 import { renderBokehSparkle, setBokehConfig } from "./visualizers/bokehSparkle.js";
 import { renderAudioSpectrum, setSpectrumConfig, autoFogShadow } from "./visualizers/audioSpectrum.js";
+import { RADIAL_PRESETS } from "./visualizers/radialPresets.js";
 import { renderRadialSpectrum, setRadialConfig } from "./visualizers/radialSpectrum.js";
 import { isFrameLockedExportSupported, exportFrameLocked, sweepExportScratch } from "./utils/frameLockedExport.js";
 import { buildMediaTimeline, createMediaPreview } from "./utils/clipTimeline.js";
@@ -167,6 +168,8 @@ export default function App() {
   const [radialJitter, setRadialJitter] = useState(1.0);
   const [radialTickLength, setRadialTickLength] = useState(1.0);
   const [radialDust, setRadialDust] = useState(1.0);
+  const [radialDustSpread, setRadialDustSpread] = useState(1.0);
+  const [radialDustThreshold, setRadialDustThreshold] = useState(20);
   const [radialBloom, setRadialBloom] = useState(0.8);
   const [radialBloomGap, setRadialBloomGap] = useState(0.15);
   const [radialBloomSpread, setRadialBloomSpread] = useState(1.0);
@@ -220,10 +223,11 @@ export default function App() {
   useEffect(() => {
     setRadialConfig({ cx: radialCX, cy: radialCY, radius: radialRadius, gapDeg: radialGapDeg,
       ticks: radialTicks, jitter: radialJitter, tickLength: radialTickLength, dust: radialDust,
+      dustSpread: radialDustSpread, dustThreshold: radialDustThreshold,
       bloom: radialBloom, bloomGap: radialBloomGap, bloomSpread: radialBloomSpread, bloomSize: radialBloomSize,
       bloomRings: radialBloomRings,
       color: radialColor, colorMode: radialColorMode, opacity: radialOpacity, threshold: radialThreshold });
-  }, [radialCX, radialCY, radialRadius, radialGapDeg, radialTicks, radialJitter, radialTickLength, radialDust, radialBloom, radialBloomGap, radialBloomSpread, radialBloomSize, radialBloomRings, radialColor, radialColorMode, radialOpacity, radialThreshold]);
+  }, [radialCX, radialCY, radialRadius, radialGapDeg, radialTicks, radialJitter, radialTickLength, radialDust, radialDustSpread, radialDustThreshold, radialBloom, radialBloomGap, radialBloomSpread, radialBloomSize, radialBloomRings, radialColor, radialColorMode, radialOpacity, radialThreshold]);
 
   // The crossfade the mix will really be built with — shortened when a track
   // is too short to carry the full setting. Every duration shown to the user
@@ -906,6 +910,8 @@ export default function App() {
     radialJitter: [radialJitter, setRadialJitter],
     radialTickLength: [radialTickLength, setRadialTickLength],
     radialDust: [radialDust, setRadialDust],
+    radialDustSpread: [radialDustSpread, setRadialDustSpread],
+    radialDustThreshold: [radialDustThreshold, setRadialDustThreshold],
     radialBloom: [radialBloom, setRadialBloom],
     radialBloomGap: [radialBloomGap, setRadialBloomGap],
     radialBloomSpread: [radialBloomSpread, setRadialBloomSpread],
@@ -970,6 +976,26 @@ export default function App() {
       setTemplateMsg("โหลดไม่ได้ — " + (err instanceof SyntaxError ? "ไฟล์ไม่ใช่ JSON ที่ถูกต้อง" : err.message));
     }
   };
+
+  // Radial presets set the look only — the ring's position stays put.
+  const radialSetters = {
+    radius: setRadialRadius, gapDeg: setRadialGapDeg, ticks: setRadialTicks, tickLength: setRadialTickLength,
+    jitter: setRadialJitter, dust: setRadialDust, dustSpread: setRadialDustSpread, dustThreshold: setRadialDustThreshold, bloom: setRadialBloom, bloomGap: setRadialBloomGap,
+    bloomSpread: setRadialBloomSpread, bloomRings: setRadialBloomRings, bloomSize: setRadialBloomSize,
+    color: setRadialColor, colorMode: setRadialColorMode, opacity: setRadialOpacity, threshold: setRadialThreshold,
+  };
+  const radialNow = {
+    radius: radialRadius, gapDeg: radialGapDeg, ticks: radialTicks, tickLength: radialTickLength,
+    jitter: radialJitter, dust: radialDust, dustSpread: radialDustSpread, dustThreshold: radialDustThreshold, bloom: radialBloom, bloomGap: radialBloomGap,
+    bloomSpread: radialBloomSpread, bloomRings: radialBloomRings, bloomSize: radialBloomSize,
+    color: radialColor, colorMode: radialColorMode, opacity: radialOpacity, threshold: radialThreshold,
+  };
+  const applyRadialPreset = (preset) => {
+    for (const [k, v] of Object.entries(preset.values)) radialSetters[k]?.(v);
+  };
+  const activeRadialPreset = RADIAL_PRESETS.find(p =>
+    Object.entries(p.values).every(([k, v]) => typeof v === "number" ? Math.abs(radialNow[k] - v) < 1e-6 : radialNow[k] === v)
+  )?.id;
 
   return (
     <div style={{ minHeight: "100vh", background: "#030201", color: "#F0EDE8", fontFamily: "'Cormorant Garamond','Sarabun',Georgia,serif", overflowY: "auto" }}>
@@ -1574,6 +1600,29 @@ export default function App() {
               </div>
 
               {radialEnabled && (
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 8 }}>
+                    Preset {activeRadialPreset ? "" : "· ปรับเองอยู่"}
+                  </label>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(140px,1fr))", gap: 6 }}>
+                    {RADIAL_PRESETS.map(p => {
+                      const on = activeRadialPreset === p.id;
+                      return (
+                        <button key={p.id} onClick={() => applyRadialPreset(p)} title={p.note} style={{
+                          padding: "7px 10px", borderRadius: 6, cursor: "pointer", textAlign: "left",
+                          border: on ? "1px solid " + gold(0.5) : "1px solid #1E1C18",
+                          background: on ? "rgba(212,175,55,0.08)" : "rgba(8,6,4,0.8)", transition: "all 0.2s",
+                        }}>
+                          <div style={{ fontSize: 13, fontFamily: "'Sarabun'", color: on ? gold(0.85) : "#C8C4BE" }}>{p.icon} {p.name}</div>
+                          <div style={{ fontSize: 10, fontFamily: "'Sarabun'", color: on ? gold(0.55) : "#6A6050", marginTop: 2 }}>{p.en} · {p.note}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {radialEnabled && (
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
                   <div>
                     <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6 }}>
@@ -1632,6 +1681,20 @@ export default function App() {
                     </label>
                     <input type="range" min={0} max={250} value={Math.round(radialDust * 100)}
                       onChange={e => setRadialDust(Number(e.target.value) / 100)}
+                      style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+
+                    <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>
+                      ระยะฟุ้งของฝุ่น ({Math.round(radialDustSpread * 100)}%)
+                    </label>
+                    <input type="range" min={30} max={300} value={Math.round(radialDustSpread * 100)}
+                      onChange={e => setRadialDustSpread(Number(e.target.value) / 100)}
+                      style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+
+                    <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>
+                      เกณฑ์เบสของฝุ่น ({radialDustThreshold}%){radialDustThreshold < radialThreshold ? " · ฝุ่นเกิดก่อนวง" : ""}
+                    </label>
+                    <input type="range" min={0} max={100} value={radialDustThreshold}
+                      onChange={e => setRadialDustThreshold(Number(e.target.value))}
                       style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
 
                     <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>

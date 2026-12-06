@@ -15,6 +15,9 @@ let _config = {
   jitter: 1.0,           // granular vibration strength
   tickLength: 1.0,       // scales how long/short the radial ticks are
   dust: 1.0,             // dust emission
+  dustSpread: 1.0,       // how far the dust is flung out (speed and lifetime)
+  dustThreshold: 20,     // 0-100 — like `threshold`, but for the dust alone, so
+                          // dust can burst on hits too small to open the ring
   bloom: 0.55,           // how hard the ripple bends the image (0 = off)
   bloomGap: 0.15,        // where the ripples start, out from the ray tips, as a fraction of the min dimension
   bloomSpread: 1.0,      // how far the ripple field reaches
@@ -33,6 +36,7 @@ let _bass    = 0;      // smoothed bass
 let _bassRef = 0;      // slow follower — the gap between them is the kick
 let _ripple  = 0;      // 0..1 travel phase of the outward ripples
 let _gate    = 0;      // 0..1 visibility — snaps open on a kick, settles shut after
+let _dustGate = 0;     // same idea for dust emission, on its own threshold
 let _dust    = [];
 let _sprite  = null;
 let _lastT   = 0;
@@ -41,7 +45,7 @@ let _scratch = null, _scratchCtx = null;   // used to cap fill on very large fra
 export function setRadialConfig(cfg) { Object.assign(_config, cfg); }
 export function getRadialConfig()    { return { ..._config }; }
 export function resetRadialSpectrum() {
-  _bass = 0; _bassRef = 0; _ripple = 0; _gate = 0; _dust = []; _lastT = 0;
+  _bass = 0; _bassRef = 0; _ripple = 0; _gate = 0; _dustGate = 0; _dust = []; _lastT = 0;
 }
 
 /* ── colour ─────────────────────────────────────────────────────────────── */
@@ -119,7 +123,13 @@ export function renderRadialSpectrum(ctx, w, h, t, bands) {
   _gate += (gateTarget - _gate) * (gateTarget > _gate ? 0.55 : 0.10);
   _gate = Math.min(1, Math.max(0, _gate));
 
-  if (_gate < 0.003 && _dust.length === 0) return;   // fully quiet — nothing to draw
+  // Dust has its own gate: a lower bar than the ring by default, and quicker
+  // to close, since dust is about the individual hit rather than presence.
+  const dThr    = (Math.min(100, Math.max(0, _config.dustThreshold ?? 30)) / 100) * kickCeil;
+  const dTarget = Math.min(1, Math.max(0, (kick - dThr) / softness));
+  _dustGate += (dTarget - _dustGate) * (dTarget > _dustGate ? 0.7 : 0.25);
+
+  if (_gate < 0.003 && _dustGate < 0.003 && _dust.length === 0) return;   // fully quiet — nothing to draw
 
   const time     = t * 0.001;
   const op       = _config.opacity * _gate;
@@ -261,21 +271,22 @@ export function renderRadialSpectrum(ctx, w, h, t, bands) {
   }
 
   /* ── dust blown off the ring on every kick ── */
-  const MAX_DUST = 220;
+  const MAX_DUST = 420;
+  const spread = Math.max(0.2, _config.dustSpread ?? 1);
   const emit = _config.dust;
   if (emit > 0.01) {
-    let n = (0.3 + kick * 90 * emit + _bass * 1.2 * emit) * (dt / 16) * _gate;
+    let n = (0.3 + kick * 110 * emit + _bass * 1.5 * emit) * (dt / 16) * _dustGate;
     n = Math.floor(n) + (Math.random() < (n % 1) ? 1 : 0);
     for (let k = 0; k < n && _dust.length < MAX_DUST; k++) {
       const p = Math.random();
       const a = start + p * span + (Math.random() - 0.5) * 0.06;
       const r = rBase * (1.02 + Math.random() * 0.22);
-      const sp = minDim * (0.05 + Math.random() * 0.16) * (0.4 + kick * 2.2);
+      const sp = minDim * (0.05 + Math.random() * 0.16) * (0.4 + kick * 2.2) * Math.sqrt(spread);
       _dust.push({
         x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r,
         vx: Math.cos(a) * sp + (Math.random() - 0.5) * minDim * 0.02,
         vy: Math.sin(a) * sp + (Math.random() - 0.5) * minDim * 0.02,
-        life: 600 + Math.random() * 900, maxLife: 0,
+        life: (600 + Math.random() * 900) * (0.7 + 0.3 * spread), maxLife: 0,
         size: (0.5 + Math.random() * 1.5) * scale,
         a0: 0.25 + Math.random() * 0.35,
         hue: colorful ? (a * 180 / Math.PI + time * 20 + 360) % 360 : bh,
@@ -291,9 +302,14 @@ export function renderRadialSpectrum(ctx, w, h, t, bands) {
     if (p.life <= 0) continue;
     const s = dt / 1000;
     p.x += p.vx * s; p.y += p.vy * s;
-    p.vx *= 0.94; p.vy *= 0.94;                  // air drag: the puff stalls out
+    // air drag: the puff stalls out — thinner air at wider spread, so the
+    // reach grows roughly with spread^1.5 rather than barely at all
+    const drag = Math.pow(1 - 0.06 / spread, dt / 16);
+    p.vx *= drag; p.vy *= drag;
     const lf = p.life / p.maxLife;
-    const al = Math.sin(lf * Math.PI) * p.a0 * op;
+    // not tied to the ring's gate: a mote lives out its own fade even after
+    // the ring has settled shut, otherwise dust vanishes the moment it's born
+    const al = Math.sin(lf * Math.PI) * p.a0 * _config.opacity;
     if (al > 0.004) {
       const dim = p.size * (1 + (1 - lf) * 1.6) * 5;
       ctx.globalAlpha = al;
