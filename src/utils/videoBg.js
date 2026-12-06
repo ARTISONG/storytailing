@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   VIDEO BACKGROUND CLIPS — file probing + export decode
+   BACKGROUND MEDIA — clip probing + export decode
    ───────────────────────────────────────────────────────────
    The mediabunny-backed half of clip support: opening a clip file, checking
    this browser can decode it, and pulling exact frames out of it for the
@@ -13,7 +13,7 @@ import { Input, BlobSource, CanvasSink, MP4, QTFF, MATROSKA, WEBM } from "mediab
 // (MP3, WAVE, OGG, ADTS, FLAC, MPEG-TS, HLS) — dead weight in the bundle for
 // files this feature never accepts.
 const CLIP_FORMATS = [MP4, QTFF, MATROSKA, WEBM];
-import { sampleClipCycle } from "./clipTimeline.js";
+import { sampleMediaTimeline, imageLayer } from "./clipTimeline.js";
 
 /* Reads back what the clip list UI needs to show, and — by opening the file
    exactly the way the export will — fails here, at upload, rather than part
@@ -93,13 +93,16 @@ class SequentialClipReader {
   }
 }
 
-/* Opens every clip of one track for export. Frames come out already scaled to
-   cover width x height, so the draw path treats them exactly like a
-   pre-fitted background image. */
-export async function createClipDecoder(clips, { width, height }) {
+/* Opens every clip in one track's media list for export (images need no
+   decoder and are drawn straight from their <img>). Clip frames come out
+   already scaled to cover width x height, so the draw path treats them
+   exactly like a pre-fitted background image. */
+export async function createMediaDecoder(items, { width, height }) {
   const entries = [];
+  const lone = items.length === 1;
   try {
-    for (const c of clips) {
+    for (const c of items) {
+      if (c.kind === "image") { entries.push({ image: c.img }); continue; }
       const input = new Input({ source: new BlobSource(c.file), formats: CLIP_FORMATS });
       const track = await input.getPrimaryVideoTrack();
       if (!track) throw new Error(`คลิป "${c.name}" ไม่มีแทร็กวิดีโอ`);
@@ -113,32 +116,40 @@ export async function createClipDecoder(clips, { width, height }) {
         input,
         primary: new SequentialClipReader(makeSink),
         // Single clip ⇒ it fades into itself ⇒ two positions in one file at once.
-        secondary: clips.length === 1 ? new SequentialClipReader(makeSink) : null,
+        secondary: lone ? new SequentialClipReader(makeSink) : null,
       });
     }
   } catch (err) {
-    for (const e of entries) e.input.dispose();
+    for (const e of entries) e.input?.dispose();
     throw err;
   }
 
+  const layerFor = async (entry, reader, time, alpha) => {
+    if (entry.image) return imageLayer(entry.image, alpha);
+    const f = await reader.canvasAt(time);
+    return f ? { src: f.canvas, w: f.canvas.width, h: f.canvas.height, alpha } : null;
+  };
+
   return {
-    clips,
-    async layers(cycle, t) {
-      const s = sampleClipCycle(cycle, t);
+    items,
+    async layers(tl, t) {
+      const s = sampleMediaTimeline(tl, t);
       const selfFade = !!s.b && s.a.idx === s.b.idx;
       const out = [];
 
       const aEntry = entries[s.a.idx];
-      const a = await (selfFade ? aEntry.secondary : aEntry.primary).canvasAt(s.a.time);
-      if (a) out.push({ src: a.canvas, w: a.canvas.width, h: a.canvas.height, alpha: 1 });
+      const a = await layerFor(aEntry, selfFade ? aEntry.secondary : aEntry.primary, s.a.time, 1);
+      if (a) out.push(a);
       if (s.b) {
-        const b = await entries[s.b.idx].primary.canvasAt(s.b.time);
-        if (b) out.push({ src: b.canvas, w: b.canvas.width, h: b.canvas.height, alpha: s.mix });
+        const bEntry = entries[s.b.idx];
+        const b = await layerFor(bEntry, bEntry.primary, s.b.time, s.mix);
+        if (b) out.push(b);
       }
       return out;
     },
     async dispose() {
       for (const e of entries) {
+        if (e.image) continue;
         await e.primary.dispose();
         if (e.secondary) await e.secondary.dispose();
         e.input.dispose();
