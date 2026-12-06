@@ -1,12 +1,21 @@
 // ─── AUDIO EQUALIZER SPECTRUM — bottom-of-frame, multiple styles ─────────────
-//   Styles: bars · mirror · wave · dots · line
+//   Styles: bars · mirror · wave · dots · line · ribbon · veil · fog
 //   Colour: "gradient" (one hue, auto dark→light fade) or "colorful" (rainbow)
 //   Designed to read as dimensional & tasteful on any background: shared
 //   gradients (cheap), rounded caps, soft non-shadow glow, glossy reflection.
 
 const TAU = Math.PI * 2;
 
-let _config = { style: "bars", colorMode: "gradient", color: "#3fa9ff", height: 0.20, opacity: 1.0, yOffset: 0 };
+let _config = {
+  style: "bars", colorMode: "gradient", color: "#3fa9ff", height: 0.20, opacity: 1.0, yOffset: 0,
+  // fog style only
+  fogShadow: null,     // hex for the shaded side; null = derived from `color`
+  fogDark: 1.0,        // how quickly thickness turns dark (light absorption)
+  fogGlow: 0.6,        // rim light on thin edges facing the light
+  fogClarity: 0.35,    // 0 = full density, 1 = nearly see-through
+  fogSoft: 2,          // blur on upscale, in px at 1280 wide
+  fogDrift: 0.6,       // how fast the fog rolls upward
+};
 
 const BAR_COUNT = 56;
 let _bars       = null;   // smoothed magnitudes 0..1
@@ -44,7 +53,7 @@ function buildDustSprites() {
 
 export function setSpectrumConfig(cfg) { Object.assign(_config, cfg); }
 export function getSpectrumConfig()     { return { ..._config }; }
-export function resetAudioSpectrum()    { _bars = null; _peaks = null; _energy = 0; _energySlow = 0; _dust = []; _lastT = 0; }
+export function resetAudioSpectrum()    { _bars = null; _peaks = null; _energy = 0; _energySlow = 0; _dust = []; _lastT = 0; _fogEnv = null; _fogLastT = -1; }
 
 /* ── colour helpers ──────────────────────────────────────────────────────── */
 function hexToHsl(hex) {
@@ -102,6 +111,175 @@ function roundTopRect(ctx, x, y, wd, ht, r) {
   ctx.closePath();
 }
 
+
+/* ── FOG style ─────────────────────────────────────────────────────────────
+   Cloud-like haze rising from the bottom, tall where the spectrum is loud.
+
+   The fog is a density field on a small fixed grid (FOG_GW wide, whatever
+   rows the fog band needs), built from domain-warped value-noise fbm that
+   scrolls upward, and shaped by a smoothed per-column envelope from the bars.
+   Shading follows how light actually passes through a cloud: for every cell
+   we march a few steps toward the light (up-left) summing density, and the
+   Beer–Lambert transmittance exp(-k·depth) picks the colour between the
+   shadow and light tones — so thick cores go dark, thin wisps stay bright,
+   and edges facing the light get a faint rim glow. Opacity rises with local
+   density too, so thin edges are see-through.
+
+   The grid is a fixed size regardless of output resolution (fog is soft, so
+   upscaling with a blur loses nothing) — a 4K export costs the same per
+   frame as the preview. Motion is driven by `t`, not accumulated per frame,
+   so the frame-locked export reproduces the preview exactly; the envelope's
+   smoothing is dt-corrected for the same reason.                         */
+const FOG_GW = 176;
+const FOG_STEPS = 7;
+let _fogEnv = null;
+let _fogLastT = -1;
+let _fogDens = null;
+let _fogCv = null, _fogCtx = null, _fogImg = null;
+const _perm = (() => {
+  const p = [...Array(256).keys()]; let s = 7;
+  for (let i = 255; i > 0; i--) { s = (s * 16807) % 2147483647; const j = s % (i + 1); [p[i], p[j]] = [p[j], p[i]]; }
+  const out = new Uint8Array(512); for (let i = 0; i < 512; i++) out[i] = p[i & 255]; return out;
+})();
+function vnoise(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = ix & 255, b = iy & 255;
+  const h00 = _perm[_perm[a] + b], h10 = _perm[_perm[a + 1] + b];
+  const h01 = _perm[_perm[a] + b + 1], h11 = _perm[_perm[a + 1] + b + 1];
+  const top = h00 + (h10 - h00) * u;
+  return (top + ((h01 + (h11 - h01) * u) - top) * v) / 255;
+}
+function fbm4(x, y) {
+  return (vnoise(x, y) * 0.5 + vnoise(x * 2.03, y * 2.03) * 0.25
+        + vnoise(x * 4.1, y * 4.1) * 0.125 + vnoise(x * 8.3, y * 8.3) * 0.0625) / 0.9375;
+}
+function hexToRgb(hex) {
+  hex = (hex || "#ffffff").replace("#", "");
+  if (hex.length === 3) hex = hex.split("").map(c => c + c).join("");
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+}
+function hslToRgb(h, s, l) {
+  s /= 100; l /= 100;
+  const f = n => { const k = (n + h / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0) * 255, f(8) * 255, f(4) * 255];
+}
+// A deep, slightly desaturated version of the light colour — what the
+// underside of a cloud of that colour looks like.
+export function autoFogShadow(hex) {
+  const l = hexToRgb(hex); const avg = (l[0] + l[1] + l[2]) / 3;
+  return "#" + l.map(v => Math.round(Math.min(255, (v * 0.5 + avg * 0.2) * 0.2 + 10)).toString(16).padStart(2, "0")).join("");
+}
+
+const FOG_LAYERS = [
+  // back: broad, slow, taller, dimmer
+  { scale: 0.035, rise: 0.05, warp: 0.9, cover: 1.15, alpha: 0.6, dim: 0.7, seed: 31.7 },
+  // front: finer detail, a little quicker, full brightness
+  { scale: 0.055, rise: 0.09, warp: 1.2, cover: 0.9,  alpha: 1.0, dim: 1.0, seed: 4.2 },
+];
+
+function renderFog(ctx, w, h, t, baseY, areaH) {
+  const cfg = _config;
+  const time = t * 0.001;
+  const dt = _fogLastT < 0 || t <= _fogLastT || t - _fogLastT > 200 ? 16.7 : t - _fogLastT;
+  _fogLastT = t;
+
+  // The fog band: up to 3.5x the spectrum height (fog only fills part of
+  // it, tall where loud), never above the frame.
+  const bandH = Math.max(8, Math.min(baseY, areaH * 3.5));
+  const top = baseY - bandH;
+  const GW = FOG_GW;
+  const GH = Math.max(16, Math.round(GW * bandH / w));
+  const N = GW * GH;
+
+  if (!_fogEnv) _fogEnv = new Float32Array(GW);
+  if (!_fogDens || _fogDens.length !== N) _fogDens = new Float32Array(N);
+  if (!_fogCv || _fogCv.height !== GH) {
+    _fogCv = new OffscreenCanvas(GW, GH);
+    _fogCtx = _fogCv.getContext("2d");
+    _fogImg = _fogCtx.createImageData(GW, GH);
+  }
+
+  // Per-column envelope: bars Gaussian-smoothed across neighbours, then a
+  // slow rise / slower fall so the cloud billows instead of jittering.
+  const up = 1 - Math.pow(1 - 0.12, dt / 16.7), down = 1 - Math.pow(1 - 0.03, dt / 16.7);
+  for (let x = 0; x < GW; x++) {
+    const bf = x / (GW - 1) * (BAR_COUNT - 1);
+    let sum = 0, wsum = 0;
+    for (let k = -4; k <= 4; k++) {
+      const bi = Math.round(bf) + k;
+      if (bi < 0 || bi >= BAR_COUNT) continue;
+      const g = Math.exp(-((bi - bf) ** 2) / 6);
+      sum += _bars[bi] * g; wsum += g;
+    }
+    const target = sum / wsum;
+    _fogEnv[x] += (target - _fogEnv[x]) * (target > _fogEnv[x] ? up : down);
+  }
+
+  const colorful = cfg.colorMode === "colorful";
+  const lightRGB = hexToRgb(cfg.color);
+  const shadowRGB = hexToRgb(cfg.fogShadow || autoFogShadow(cfg.color));
+  const colL = new Array(GW), colS = new Array(GW);
+  for (let x = 0; x < GW; x++) {
+    if (colorful) {
+      const hue = rainbowHue(x / GW, time * 8);
+      colL[x] = hslToRgb(hue, 80, 82); colS[x] = hslToRgb(hue, 40, 10);
+    } else { colL[x] = lightRGB; colS[x] = shadowRGB; }
+  }
+
+  const T = time * (cfg.fogDrift ?? 0.6);
+  const absorb = 0.55 * (cfg.fogDark ?? 1);
+  const glow = (cfg.fogGlow ?? 0.6) * 1.4;
+  const alphaMul = (1 - (cfg.fogClarity ?? 0.35) * 0.85) * cfg.opacity;
+  const dens = _fogDens, d = _fogImg.data;
+  const soft = Math.max(0, (cfg.fogSoft ?? 2) * (w / 1280));
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  for (const L of FOG_LAYERS) {
+    for (let y = 0; y < GH; y++) {
+      const hgt = 1 - y / (GH - 1);
+      for (let x = 0; x < GW; x++) {
+        const cover = (0.08 + _fogEnv[x] * 0.75) * L.cover;
+        const base = Math.min(1, Math.max(0, (cover - hgt) / (cover * 0.9 + 0.05)));
+        if (base <= 0 && hgt > cover + 0.12) { dens[y * GW + x] = 0; continue; }
+        const sx = x * L.scale + L.seed, sy = y * L.scale + T * L.rise * 8;
+        const wx = vnoise(sx * 0.5 + T * 0.05, sy * 0.5) * L.warp;
+        const n = fbm4(sx + wx, sy - wx * 0.6);
+        dens[y * GW + x] = Math.max(0, Math.min(1, (n - (1 - base) * 0.75 - 0.18) * 2.6));
+      }
+    }
+    for (let y = 0; y < GH; y++) {
+      for (let x = 0; x < GW; x++) {
+        const i = y * GW + x, p = i * 4, v = dens[i];
+        if (v <= 0.001) { d[p + 3] = 0; continue; }
+        // optical depth toward the light (up-left)
+        let od = v * 0.5, xx = x, yy = y;
+        for (let s = 0; s < FOG_STEPS; s++) {
+          xx -= 1; yy -= 2;
+          if (xx < 0 || yy < 0) break;
+          od += dens[yy * GW + xx];
+        }
+        const trans = Math.exp(-od * absorb);
+        const powder = 1 - Math.exp(-v * 4);
+        let lit = trans * (0.35 + 0.65 * powder) + 0.06;
+        lit = Math.min(1, lit + Math.pow(trans, 3) * (1 - powder) * glow) * L.dim;
+        const cl = colL[x], cs = colS[x];
+        d[p]     = Math.min(255, cs[0] + (cl[0] - cs[0]) * lit);
+        d[p + 1] = Math.min(255, cs[1] + (cl[1] - cs[1]) * lit);
+        d[p + 2] = Math.min(255, cs[2] + (cl[2] - cs[2]) * lit);
+        d[p + 3] = Math.min(255, (1 - Math.exp(-v * 3.2)) * 255 * L.alpha * alphaMul);
+      }
+    }
+    _fogCtx.putImageData(_fogImg, 0, 0);
+    ctx.filter = soft > 0.5 ? `blur(${soft.toFixed(1)}px)` : "none";
+    ctx.drawImage(_fogCv, 0, top, w, bandH);
+  }
+  ctx.filter = "none";
+  ctx.restore();
+}
+
 /* ── main render ─────────────────────────────────────────────────────────── */
 export function renderAudioSpectrum(ctx, w, h, t, bands) {
   const freq = bands && bands.frequency;
@@ -137,6 +315,8 @@ export function renderAudioSpectrum(ctx, w, h, t, bands) {
     for (let k = 0; k <= 6; k++) g.addColorStop(k / 6, hsla(rainbowHue(k / 6, drift), 88, 58, op * a));
     return g;
   };
+
+  if (style === "fog") { renderFog(ctx, w, h, t, baseY, areaH); return; }
 
   ctx.save();
   ctx.lineJoin = "round";

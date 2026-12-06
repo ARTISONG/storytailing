@@ -3,7 +3,7 @@ import { analyzeBands } from "./utils/audio.js";
 import { detectBPM, createMixer, currentTrack, effectiveCrossfade } from "./utils/mixer.js";
 import { renderSongTitle } from "./visualizers/songTitle.js";
 import { renderBokehSparkle, setBokehConfig } from "./visualizers/bokehSparkle.js";
-import { renderAudioSpectrum, setSpectrumConfig } from "./visualizers/audioSpectrum.js";
+import { renderAudioSpectrum, setSpectrumConfig, autoFogShadow } from "./visualizers/audioSpectrum.js";
 import { renderRadialSpectrum, setRadialConfig } from "./visualizers/radialSpectrum.js";
 import { isFrameLockedExportSupported, exportFrameLocked, sweepExportScratch } from "./utils/frameLockedExport.js";
 import { buildMediaTimeline, createMediaPreview } from "./utils/clipTimeline.js";
@@ -150,6 +150,14 @@ export default function App() {
   const [spectrumHeight, setSpectrumHeight] = useState(0.20);
   const [spectrumOpacity, setSpectrumOpacity] = useState(1.0);
   const [spectrumYOffset, setSpectrumYOffset] = useState(0);
+  // fog style
+  const [fogAutoShadow, setFogAutoShadow] = useState(true);
+  const [fogShadow, setFogShadow] = useState("#1c1a33");
+  const [fogDark, setFogDark] = useState(1.0);
+  const [fogGlow, setFogGlow] = useState(0.6);
+  const [fogClarity, setFogClarity] = useState(0.35);
+  const [fogSoft, setFogSoft] = useState(2);
+  const [fogDrift, setFogDrift] = useState(0.6);
   const [radialEnabled, setRadialEnabled] = useState(false);
   const [radialCX, setRadialCX] = useState(0.5);
   const [radialCY, setRadialCY] = useState(0.45);
@@ -205,8 +213,9 @@ export default function App() {
   }, [bokehQuantity, bokehSizeRange, bokehShape, bokehOpacity, bokehDirection, bokehFogHeight, bokehRainContrast]);
 
   useEffect(() => {
-    setSpectrumConfig({ style: spectrumStyle, colorMode: spectrumColorMode, color: spectrumColor, height: spectrumHeight, opacity: spectrumOpacity, yOffset: spectrumYOffset });
-  }, [spectrumStyle, spectrumColorMode, spectrumColor, spectrumHeight, spectrumOpacity, spectrumYOffset]);
+    setSpectrumConfig({ style: spectrumStyle, colorMode: spectrumColorMode, color: spectrumColor, height: spectrumHeight, opacity: spectrumOpacity, yOffset: spectrumYOffset,
+      fogShadow: fogAutoShadow ? null : fogShadow, fogDark, fogGlow, fogClarity, fogSoft, fogDrift });
+  }, [spectrumStyle, spectrumColorMode, spectrumColor, spectrumHeight, spectrumOpacity, spectrumYOffset, fogAutoShadow, fogShadow, fogDark, fogGlow, fogClarity, fogSoft, fogDrift]);
 
   useEffect(() => {
     setRadialConfig({ cx: radialCX, cy: radialCY, radius: radialRadius, gapDeg: radialGapDeg,
@@ -846,6 +855,122 @@ export default function App() {
   const bandKeys = ["subBass", "bass", "lowMid", "mid", "highMid", "presence", "brilliance"];
   const gold = (a = 1) => `rgba(212,175,55,${a})`;
 
+  /* ═══ TEMPLATE (save / load every look-and-feel setting as a .json file) ═══
+     Everything a user tunes in the panels goes in — titles layout, transitions,
+     bokeh, spectrum (incl. fog), radial ring — plus the two logos embedded as
+     PNG data URLs, so a template works on its own on another machine.
+     Content stays out: songs, track names and background images/clips belong
+     to a project, not a look. On load each value is type-checked against the
+     current one and unknown keys are ignored, so older or newer template files
+     still load whatever they share with this version. */
+  const templateFields = {
+    crossfadeSec: [crossfadeSec, setCrossfadeSec],
+    bgTransition: [bgTransition, setBgTransition],
+    clipXfade: [clipXfade, setClipXfade],
+    titleMode: [titleMode, setTitleMode],
+    songTitle2: [songTitle2, setSongTitle2],
+    loops: [loops, setLoops],
+    resolution: [resolution, setResolution],
+    showTitle: [showTitle, setShowTitle],
+    titlePos: [titlePos, setTitlePos],
+    titleFontSize: [titleFontSize, setTitleFontSize],
+    titleFontSize2: [titleFontSize2, setTitleFontSize2],
+    bokehEnabled: [bokehEnabled, setBokehEnabled],
+    bokehQuantity: [bokehQuantity, setBokehQuantity],
+    bokehSizeRange: [bokehSizeRange, setBokehSizeRange],
+    bokehShape: [bokehShape, setBokehShape],
+    bokehOpacity: [bokehOpacity, setBokehOpacity],
+    bokehDirection: [bokehDirection, setBokehDirection],
+    bokehFogHeight: [bokehFogHeight, setBokehFogHeight],
+    bokehRainContrast: [bokehRainContrast, setBokehRainContrast],
+    spectrumEnabled: [spectrumEnabled, setSpectrumEnabled],
+    spectrumStyle: [spectrumStyle, setSpectrumStyle],
+    spectrumColorMode: [spectrumColorMode, setSpectrumColorMode],
+    spectrumColor: [spectrumColor, setSpectrumColor],
+    spectrumHeight: [spectrumHeight, setSpectrumHeight],
+    spectrumOpacity: [spectrumOpacity, setSpectrumOpacity],
+    spectrumYOffset: [spectrumYOffset, setSpectrumYOffset],
+    fogAutoShadow: [fogAutoShadow, setFogAutoShadow],
+    fogShadow: [fogShadow, setFogShadow],
+    fogDark: [fogDark, setFogDark],
+    fogGlow: [fogGlow, setFogGlow],
+    fogClarity: [fogClarity, setFogClarity],
+    fogSoft: [fogSoft, setFogSoft],
+    fogDrift: [fogDrift, setFogDrift],
+    radialEnabled: [radialEnabled, setRadialEnabled],
+    radialCX: [radialCX, setRadialCX],
+    radialCY: [radialCY, setRadialCY],
+    radialRadius: [radialRadius, setRadialRadius],
+    radialGapDeg: [radialGapDeg, setRadialGapDeg],
+    radialTicks: [radialTicks, setRadialTicks],
+    radialJitter: [radialJitter, setRadialJitter],
+    radialTickLength: [radialTickLength, setRadialTickLength],
+    radialDust: [radialDust, setRadialDust],
+    radialBloom: [radialBloom, setRadialBloom],
+    radialBloomGap: [radialBloomGap, setRadialBloomGap],
+    radialBloomSpread: [radialBloomSpread, setRadialBloomSpread],
+    radialBloomSize: [radialBloomSize, setRadialBloomSize],
+    radialBloomRings: [radialBloomRings, setRadialBloomRings],
+    radialColor: [radialColor, setRadialColor],
+    radialColorMode: [radialColorMode, setRadialColorMode],
+    radialOpacity: [radialOpacity, setRadialOpacity],
+    radialThreshold: [radialThreshold, setRadialThreshold],
+    centerLogoSize: [centerLogoSize, setCenterLogoSize],
+    centerLogoOpacity: [centerLogoOpacity, setCenterLogoOpacity],
+  };
+  const [templateMsg, setTemplateMsg] = useState("");
+  const templateFileRef = useRef(null);
+
+  const imageToDataURL = (img) => {
+    if (!img) return null;
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth || img.width; c.height = img.naturalHeight || img.height;
+    c.getContext("2d").drawImage(img, 0, 0);
+    return c.toDataURL("image/png");
+  };
+  const dataURLToImage = (url) => new Promise((resolve) => {
+    if (typeof url !== "string" || !url.startsWith("data:image/")) return resolve(null);
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+
+  const saveTemplate = () => {
+    const settings = {};
+    for (const [k, [v]] of Object.entries(templateFields)) settings[k] = v;
+    const data = {
+      app: "storytailing", kind: "template", version: 1, savedAt: new Date().toISOString(),
+      settings,
+      logos: { endLogo: imageToDataURL(endLogo), centerLogo: imageToDataURL(centerLogo) },
+    };
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    triggerDownload(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `storytailing-template-${stamp}.json`);
+    setTemplateMsg("บันทึก template แล้ว");
+  };
+
+  const loadTemplate = async (file) => {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data?.app !== "storytailing" || data?.kind !== "template" || typeof data.settings !== "object") {
+        throw new Error("ไฟล์นี้ไม่ใช่ template ของ Storytailing");
+      }
+      let applied = 0;
+      for (const [k, v] of Object.entries(data.settings)) {
+        const field = templateFields[k];
+        if (!field || v === null || typeof v !== typeof field[0]) continue;
+        if (typeof v === "number" && !Number.isFinite(v)) continue;
+        field[1](v); applied++;
+      }
+      if (data.logos && "endLogo" in data.logos) setEndLogo(await dataURLToImage(data.logos.endLogo));
+      if (data.logos && "centerLogo" in data.logos) setCenterLogo(await dataURLToImage(data.logos.centerLogo));
+      setTemplateMsg(`โหลด template แล้ว (${applied} ค่า)`);
+    } catch (err) {
+      setTemplateMsg("โหลดไม่ได้ — " + (err instanceof SyntaxError ? "ไฟล์ไม่ใช่ JSON ที่ถูกต้อง" : err.message));
+    }
+  };
+
   return (
     <div style={{ minHeight: "100vh", background: "#030201", color: "#F0EDE8", fontFamily: "'Cormorant Garamond','Sarabun',Georgia,serif", overflowY: "auto" }}>
       <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300&family=Sarabun:wght@200;300;400;600&display=swap" rel="stylesheet" />
@@ -872,6 +997,24 @@ export default function App() {
         {/* ═══ STEP 1: AUDIO & IMAGES ═══ */}
         {step === 1 && (
           <div style={{ maxWidth: 640, margin: "0 auto" }}>
+
+            {/* Template: save / load all settings as a file */}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16, background: "rgba(8,6,4,0.6)", border: "1px solid #1A1814", borderRadius: 10, padding: "10px 14px" }}>
+              <span style={{ fontSize: 13, color: gold(0.6), fontFamily: "'Sarabun'", fontWeight: 300, letterSpacing: 1, marginRight: 4 }}>Template</span>
+              <button onClick={saveTemplate}
+                style={{ background: "rgba(8,6,4,0.8)", border: "1px solid " + gold(0.3), color: gold(0.75), padding: "5px 14px", borderRadius: 6, fontSize: 13, fontFamily: "'Sarabun'", cursor: "pointer" }}>
+                💾 บันทึก Template
+              </button>
+              <button onClick={() => templateFileRef.current?.click()}
+                style={{ background: "rgba(8,6,4,0.8)", border: "1px solid #2A2520", color: "#C8C4BE", padding: "5px 14px", borderRadius: 6, fontSize: 13, fontFamily: "'Sarabun'", cursor: "pointer" }}>
+                📂 โหลด Template
+              </button>
+              <input ref={templateFileRef} type="file" accept=".json,application/json" style={{ display: "none" }}
+                onChange={e => { loadTemplate(e.target.files[0]); e.target.value = ""; }} />
+              <span style={{ fontSize: 12, color: templateMsg.startsWith("โหลดไม่ได้") ? "#C8928C" : "#7A746C", fontFamily: "'Sarabun'", flex: 1, minWidth: 140 }}>
+                {templateMsg || "เก็บค่าตั้งเอฟเฟกต์ ชื่อเพลง และโลโก้ไว้ใช้ซ้ำ (ไม่รวมเพลงและรูป/คลิปพื้นหลัง)"}
+              </span>
+            </div>
 
             {/* Audio drop zone */}
             <div
@@ -1275,6 +1418,7 @@ export default function App() {
                         ["wave", "คลื่น", "〰"],
                         ["dots", "จุด", "⣿"],
                         ["line", "เส้นคลื่น", "◠"],
+                        ["fog", "หมอกควัน", "☁"],
                       ].map(([val, label, icon]) => (
                         <button key={val} onClick={() => setSpectrumStyle(val)} style={{
                           padding: "6px 8px", borderRadius: 6, fontSize: 12, fontFamily: "'Sarabun'", cursor: "pointer",
@@ -1307,7 +1451,7 @@ export default function App() {
                   {/* Color + sliders */}
                   <div>
                     <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6 }}>
-                      สี {spectrumColorMode === "colorful" ? "(ใช้เฉพาะโหมดเข้ม→จาง)" : ""}
+                      {spectrumStyle === "fog" ? "สีด้านโดนแสง" : "สี"} {spectrumColorMode === "colorful" ? "(ใช้เฉพาะโหมดเข้ม→จาง)" : ""}
                     </label>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <input type="color" value={spectrumColor} onChange={e => setSpectrumColor(e.target.value)}
@@ -1342,6 +1486,46 @@ export default function App() {
                       onChange={e => setSpectrumOpacity(Number(e.target.value) / 100)}
                       style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
                   </div>
+
+                  {/* Fog-only controls: light passes through the haze, so thick
+                      cores shade toward the shadow colour and thin edges glow */}
+                  {spectrumStyle === "fog" && (
+                    <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 16px", paddingTop: 12, borderTop: "1px solid #14120F" }}>
+                      <div>
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6 }}>สีเงา (ส่วนที่หมอกหนา)</label>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <input type="color" value={fogAutoShadow ? autoFogShadow(spectrumColor) : fogShadow}
+                            onChange={e => { setFogAutoShadow(false); setFogShadow(e.target.value); }}
+                            style={{ width: 44, height: 28, borderRadius: 6, border: "1px solid #1E1C18", background: "transparent", cursor: "pointer" }} />
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#9A948C", fontFamily: "'Sarabun'", cursor: "pointer" }}>
+                            <input type="checkbox" checked={fogAutoShadow} onChange={e => { if (!e.target.checked) setFogShadow(autoFogShadow(spectrumColor)); setFogAutoShadow(e.target.checked); }} style={{ accentColor: "#D4AF37" }} />
+                            อัตโนมัติจากสีหลัก
+                          </label>
+                        </div>
+
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>หนาแล้วมืด ({fogDark.toFixed(2)})</label>
+                        <input type="range" min={20} max={200} value={Math.round(fogDark * 100)}
+                          onChange={e => setFogDark(Number(e.target.value) / 100)} style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>ขอบเรืองแสง ({Math.round(fogGlow * 100)}%)</label>
+                        <input type="range" min={0} max={100} value={Math.round(fogGlow * 100)}
+                          onChange={e => setFogGlow(Number(e.target.value) / 100)} style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6 }}>ความโปร่ง ({Math.round(fogClarity * 100)}%)</label>
+                        <input type="range" min={0} max={100} value={Math.round(fogClarity * 100)}
+                          onChange={e => setFogClarity(Number(e.target.value) / 100)} style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>ความนุ่ม ({fogSoft})</label>
+                        <input type="range" min={0} max={8} value={fogSoft}
+                          onChange={e => setFogSoft(Number(e.target.value))} style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+
+                        <label style={{ fontSize: 13, color: "#9A948C", fontFamily: "'Sarabun'", fontWeight: 200, display: "block", marginBottom: 6, marginTop: 10 }}>ความเร็วลอย ({fogDrift.toFixed(1)})</label>
+                        <input type="range" min={2} max={20} value={Math.round(fogDrift * 10)}
+                          onChange={e => setFogDrift(Number(e.target.value) / 10)} style={{ width: "100%", accentColor: "#D4AF37", cursor: "pointer" }} />
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
